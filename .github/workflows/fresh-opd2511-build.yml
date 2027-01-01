@@ -58,6 +58,22 @@ jobs:
           ref: 6631a6b9ad063570ea3c3b8713d7563d2e016755
           path: checkouts/UniXNU-sheng
 
+      - name: Checkout author OPD2511 rebased patch sources
+        uses: actions/checkout@v4
+        with:
+          repository: ly666hhh/Mac27-for-OPPOpad5pro
+          ref: m24b/native-metal-46e522a
+          path: m24b-repo
+
+      - name: Download fresh Data seed generated earlier in this session
+        uses: actions/download-artifact@v4
+        with:
+          name: fresh-opd2511-full-53092614442
+          run-id: 53092614442
+          repository: ${{ github.repository }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: dl_seed
+
       - name: Materialize device firmware inputs
         env:
           FW1: ${{ secrets.OPD2511_GPU_FW_B64_1 }}
@@ -124,6 +140,82 @@ jobs:
           PY
           grep -n 'first_lba\|last_lba\|data_gib' ws/UniXNU-opd2511/board.toml
 
+      - name: Apply refreshed OPD2511 rebased XNU patches and compatibility overlays
+        run: |
+          set -euo pipefail
+          PHASE="$GITHUB_WORKSPACE/m24b-repo/patches/phase6/unixnu-iceland-full.patch"
+          DEV="$GITHUB_WORKSPACE/ws/UniXNU-opd2511"
+          git -C "$DEV" apply \
+            --include=patches/xnu-12377/iceland-4k-39bit-va.patch \
+            --include=patches/xnu-12377/series \
+            --include=package/KeyStoreProbe.cpp \
+            --include=package/legacy-display-26C5035r.json \
+            --include=package/IcelandOptionalCompat.cpp \
+            --include=package/touch/compat/IOKit/graphics/IOGraphicsTypes.h \
+            --include=package/touch/compat/HIDDriverKit/IOHIDDevice.h \
+            --include=package/touch/compat/HIDDriverKit/IOHIDDeviceTypes.h \
+            "$PHASE"
+          cp "$GITHUB_WORKSPACE/m24b-repo/patches/iceland-xnu-12377/iceland-arm64e-ptmf-workloop.patch" \
+             "$DEV/patches/xnu-12377/iceland-arm64e-ptmf-workloop.patch"
+          cp "$GITHUB_WORKSPACE/m24b-repo/patches/phase6/iceland-board-ufs-pac.patch" \
+             "$DEV/patches/xnu-12377/iceland-board-ufs-pac.patch"
+          python3 - <<'PY'
+          from pathlib import Path
+          dev = Path("ws/UniXNU-opd2511")
+
+          p = dev / "package/touch/build_touch.py"
+          s = p.read_text()
+          anchor = "    macos_sdk_env = os.environ.get('ICELAND_MACOS_SDK')\n"
+          compat = (
+              "    compat_inc = touch_dir / 'compat'\n"
+              "    require((compat_inc / 'IOKit/graphics/IOGraphicsTypes.h').is_file(), f'Missing {compat_inc / \"IOKit/graphics/IOGraphicsTypes.h\"}')\n"
+              "    require((compat_inc / 'HIDDriverKit/IOHIDDevice.h').is_file(), f'Missing {compat_inc / \"HIDDriverKit/IOHIDDevice.h\"}')\n"
+              "    require((compat_inc / 'HIDDriverKit/IOHIDDeviceTypes.h').is_file(), f'Missing {compat_inc / \"HIDDriverKit/IOHIDDeviceTypes.h\"}')\n"
+          )
+          if "compat_inc = touch_dir / 'compat'" not in s:
+              assert s.count(anchor) == 1
+              s = s.replace(anchor, compat + anchor, 1)
+          old_inc = "        '-I', str(hid_inc),\n        '-I', str(touch_dir),\n"
+          new_inc = "        '-I', str(hid_inc),\n        '-I', str(compat_inc),\n        '-I', str(touch_dir),\n"
+          if "'-I', str(compat_inc)," not in s:
+              assert s.count(old_inc) == 1
+              s = s.replace(old_inc, new_inc, 1)
+          p.write_text(s)
+
+          p = dev / "package/build-iceland-legacy-display.py"
+          s = p.read_text()
+          anchor = "    # 7. Archive into libNativeLegacyDisplay.late.a + emit build-report.json\n"
+          compat_obj = (
+              "    # 6m. OPD2511 optional platform hook definitions (weak-import providers absent on this board)\n"
+              "    compat_src = pkg / 'IcelandOptionalCompat.cpp'\n"
+              "    compat_obj = out / 'IcelandOptionalCompat.o'\n"
+              "    compile_cpp(compat_src, compat_obj)\n\n"
+          )
+          if "IcelandOptionalCompat.cpp" not in s:
+              assert s.count(anchor) == 1
+              s = s.replace(anchor, compat_obj + anchor, 1)
+          old_objs = "        soft_gpu_obj,\n        *touch_objs,\n"
+          new_objs = "        soft_gpu_obj, compat_obj,\n        *touch_objs,\n"
+          if old_objs in s:
+              s = s.replace(old_objs, new_objs, 1)
+          assert "soft_gpu_obj, compat_obj," in s
+          old_src = "        eth_src, eth_abi_path, soft_gpu_src,\n    ]\n"
+          if old_src in s:
+              s = s.replace(old_src, "        eth_src, eth_abi_path, soft_gpu_src, compat_src,\n    ]\n", 1)
+          assert "soft_gpu_src, compat_src" in s
+          p.write_text(s)
+          print("Patched fresh build_touch.py and build-iceland-legacy-display.py for compat inputs")
+          PY
+          H4K=$(git -C "$DEV" hash-object patches/xnu-12377/iceland-4k-39bit-va.patch)
+          HWL=$(git -C "$DEV" hash-object patches/xnu-12377/iceland-arm64e-ptmf-workloop.patch)
+          HUF=$(git -C "$DEV" hash-object patches/xnu-12377/iceland-board-ufs-pac.patch)
+          case "$H4K" in ebc3877*) ;; *) echo "ERROR: 4k rebased patch mismatch: $H4K"; exit 1;; esac
+          test "$HWL" = "2a8d3be1dc1095bf24aac9251d23b1e1d22372dc"
+          case "$HUF" in 5dc3a89*) ;; *) echo "ERROR: UFS rebased patch mismatch: $HUF"; exit 1;; esac
+          echo "Rebased OPD2511 patches verified: $H4K $HWL $HUF"
+          test -f "$DEV/package/IcelandOptionalCompat.cpp"
+          test -f "$DEV/package/touch/compat/HIDDriverKit/IOHIDDevice.h"
+
       - name: Install macOS build tools
         run: |
           set -eux
@@ -185,7 +277,7 @@ jobs:
           NATIVE_METAL_DIR: ${{ github.workspace }}/ws/UniXNU/drivers/NativeMetal
         run: |
           set -o pipefail
-          scripts/package.sh --os macos-27.3-26C5035r --uefi ../uefi-opd2511 --init-data 2>&1 | tee /tmp/fresh-full.log
+          scripts/package.sh --os macos-27.3-26C5035r --uefi ../uefi-opd2511 --data-ramdisk "$GITHUB_WORKSPACE/dl_seed/data.dbr" 2>&1 | tee /tmp/fresh-full.log
 
       - name: Stage outputs and logs
         if: always()
@@ -194,7 +286,7 @@ jobs:
           OUT="ws/UniXNU/out/opd2511/macos-27.3-26C5035r/opd2511_macos"
           mkdir -p dist
           cp /tmp/fresh-full.log dist/fresh-full.log || true
-          for f in boot/boot.img boot/boot.json boot/package.manifest.json kernel/kernel.macho payload/payload.img runtime/data.dbr runtime/inputs.json; do
+          for f in boot/boot.img boot/boot.json boot/package.manifest.json kernel/kernel.macho payload/payload.img runtime/data.dbr runtime/inputs.json runtime/owner-trust.bundle runtime/desktop-addon.bin runtime/gpuaddon.bin; do
             if [ -f "$OUT/$f" ]; then cp "$OUT/$f" "dist/$(basename "$f")"; fi
           done
           cp -a "$OUT/logs" dist/logs 2>/dev/null || true
