@@ -306,6 +306,50 @@ jobs:
           echo "SoC feed commit: $(git -C ws/UniXNU-sm8850-common rev-parse HEAD)"
           df -h
 
+      - name: Install TargetConditionals compat header
+        run: |
+          set -euo pipefail
+          SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
+          TCF="$SDKROOT/usr/include/TargetConditionals.h"
+          COMPAT="$GITHUB_WORKSPACE/ws/UniXNU-opd2511/package/touch/compat"
+          if [ -f "$TCF" ]; then
+            echo "Using iPhoneOS SDK TargetConditionals.h: $TCF"
+            cp "$TCF" "$COMPAT/TargetConditionals.h"
+          else
+            echo "SDK header absent; using UniXNU scripts/linux/TargetConditionals.h"
+            cp "$GITHUB_WORKSPACE/ws/UniXNU/scripts/linux/TargetConditionals.h" "$COMPAT/TargetConditionals.h"
+          fi
+          ls -l "$COMPAT/TargetConditionals.h"
+
+      - name: Precompile Ath12kWifi objects for arm64e iOS 27.0
+        env:
+          UNIXNU_XNU_ARCH: arm64e
+          UNIXNU_IOS_VERSION: "27.0"
+          ICELAND_ATH12K_OBJS_DIR: ${{ github.workspace }}/ath12k-objs
+        run: |
+          set -euo pipefail
+          SHENG="$GITHUB_WORKSPACE/checkouts/UniXNU-sheng"
+          cp "$GITHUB_WORKSPACE/ws/UniXNU/scripts/kernel_target.py" "$SHENG/scripts/kernel_target.py"
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("checkouts/UniXNU-sheng/scripts/build-ath12k-wifi.py")
+          s = p.read_text()
+          old = "['brew', '--prefix', 'llvm']"
+          if old in s:
+              s = s.replace(old, "['brew', '--prefix', 'llvm@20']", 1)
+              p.write_text(s)
+              print("patched Ath12kWifi build to use preinstalled llvm@20")
+          else:
+              print("WARNING: brew --prefix llvm pattern not found; using existing build script")
+          PY
+          mkdir -p "$ICELAND_ATH12K_OBJS_DIR"
+          python3 "$SHENG/scripts/build-ath12k-wifi.py" "$SHENG/drivers/Ath12kWifi" "$ICELAND_ATH12K_OBJS_DIR" | tee /tmp/opd2511-ath12k-build.log
+          count="$(find "$ICELAND_ATH12K_OBJS_DIR" -maxdepth 1 -name '*.o' -type f | wc -l | tr -d ' ')"
+          echo "Ath12kWifi objects: $count"
+          test "$count" -gt 100
+          test -f "$ICELAND_ATH12K_OBJS_DIR/build-report.json"
+          echo "=== Ath12kWifi build complete ==="
+
       - name: Official full release build from fresh sources
         working-directory: ws/UniXNU-opd2511
         env:
@@ -315,6 +359,7 @@ jobs:
           UNIXNU_LAB_PASSWORD: ${{ inputs.lab_password }}
           ICELAND_GPU_FW_DIR: ${{ github.workspace }}/inputs/gpu-fw
           NATIVE_METAL_DIR: ${{ github.workspace }}/ws/UniXNU/drivers/NativeMetal
+          ICELAND_ATH12K_OBJS_DIR: ${{ github.workspace }}/ath12k-objs
         run: |
           set -o pipefail
           scripts/package.sh --os macos-27.3-26C5035r --uefi ../uefi-opd2511 \
