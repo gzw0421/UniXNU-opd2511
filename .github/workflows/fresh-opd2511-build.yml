@@ -215,6 +215,13 @@ jobs:
           assert "soft_gpu_src, compat_src" in s
           p.write_text(s)
           print("Patched fresh build_touch.py and build-iceland-legacy-display.py for compat inputs")
+
+          sp = dev / "patches/xnu-12377/series"
+          lines = [line for line in sp.read_text().splitlines()
+                   if line.strip() != "iceland-dynamic-unixnu-gpt.patch"]
+          sp.write_text("\n".join(lines) + "\n")
+          assert "iceland-dynamic-unixnu-gpt.patch" not in sp.read_text()
+          print("Removed redundant dynamic-unixnu-gpt.patch from the device series (already in rebased board-ufs-pac.patch)")
           PY
           H4K=$(git -C "$DEV" hash-object patches/xnu-12377/iceland-4k-39bit-va.patch)
           HWL=$(git -C "$DEV" hash-object patches/xnu-12377/iceland-arm64e-ptmf-workloop.patch)
