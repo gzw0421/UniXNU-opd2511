@@ -129,19 +129,18 @@ jobs:
           set -eux
           LLVM_PREFIX="$(brew --prefix llvm@20)"
           echo "preinstalled LLVM: $LLVM_PREFIX"
-          brew install blacktop/tap/ipsw bison mtools dtc unifdef lld
+          brew install blacktop/tap/ipsw bison mtools dtc unifdef
           if [ ! -e /usr/local/opt/llvm ]; then ln -s "$LLVM_PREFIX" /usr/local/opt/llvm; fi
           printf '%s\n' "$LLVM_PREFIX/bin" >> "$GITHUB_PATH"
-          LLD_PREFIX="$(brew --prefix lld)"
-          test -x "$LLD_PREFIX/bin/lld-link"
-          printf '%s\n' "$LLD_PREFIX/bin" >> "$GITHUB_PATH"
-          export PATH="$LLD_PREFIX/bin:$LLVM_PREFIX/bin:$PATH"
+          export PATH="$LLVM_PREFIX/bin:$PATH"
           HOST="$(rustc -vV | awk '/^host:/ { print $2 }')"
           RUST_LLD="$(rustc --print sysroot)/lib/rustlib/$HOST/bin/rust-lld"
           test -x "$RUST_LLD"
           mkdir -p "$RUNNER_TEMP/lld-bin"
           printf '#!/bin/sh\nexec "%s" -flavor gnu "$@"\n' "$RUST_LLD" > "$RUNNER_TEMP/lld-bin/ld.lld"
+          printf '#!/bin/sh\nexec "%s" -flavor link "$@"\n' "$RUST_LLD" > "$RUNNER_TEMP/lld-bin/lld-link"
           chmod +x "$RUNNER_TEMP/lld-bin/ld.lld"
+          chmod +x "$RUNNER_TEMP/lld-bin/lld-link"
           printf '%s\n' "$RUNNER_TEMP/lld-bin" >> "$GITHUB_PATH"
           export PATH="$RUNNER_TEMP/lld-bin:$PATH"
           GLSLANG_TGZ="$RUNNER_TEMP/glslang-16.7.0-macos-universal-release.tar.gz"
