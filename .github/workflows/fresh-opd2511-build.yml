@@ -46,10 +46,11 @@ jobs:
           path: ws/uefi-opd2511
           submodules: recursive
 
-      - name: Checkout community SM8850 SoC feed
+      - name: Checkout official SM8850 SoC feed
         uses: actions/checkout@v4
         with:
-          repository: qqraise/UniXNU-sm8850-common
+          repository: zhangxucheng018/UniXNU-sm8850-common
+          ref: 8ceeee20a1dcbd5d0d148c7148f51c28b6bb2bad
           path: ws/UniXNU-sm8850-common
 
       - name: Checkout pinned UniXNU-sheng helpers
@@ -228,6 +229,21 @@ jobs:
           assert "iceland-dynamic-unixnu-gpt.patch" not in sp.read_text()
           assert "iceland-ccidx-cache-info.patch" not in sp.read_text()
           print("Removed redundant dynamic-unixnu-gpt.patch and ccidx-cache-info.patch from the device series")
+
+          socsp = Path("ws/UniXNU-sm8850-common/patches/xnu-12377/series")
+          soclines = [line for line in socsp.read_text().splitlines()
+                      if line.strip() != "sm8850-smp-mpidr24.patch"]
+          socsp.write_text("\n".join(soclines) + "\n")
+          assert "sm8850-smp-mpidr24.patch" not in socsp.read_text()
+          print("Skipped redundant sm8850-smp-mpidr24.patch (main arm64-aff2-mpidr-and-16cpus.patch already masks MPIDR Aff2)")
+
+          changed = []
+          for p in sorted((dev / "package").rglob("*.py")):
+              s = p.read_text()
+              if "-Wno-unused-but-set-global" in s:
+                  p.write_text(s.replace("-Wno-unused-but-set-global", "-Wno-unused-but-set-variable"))
+                  changed.append(str(p.relative_to(dev)))
+          print("Normalized GCC-only warning flag in", len(changed), "scripts:", changed)
           PY
           H4K=$(git -C "$DEV" hash-object patches/xnu-12377/iceland-4k-39bit-va.patch)
           HWL=$(git -C "$DEV" hash-object patches/xnu-12377/iceland-arm64e-ptmf-workloop.patch)
