@@ -59,6 +59,7 @@ jobs:
           repository: UniXNU/UniXNU-sheng
           ref: 6631a6b9ad063570ea3c3b8713d7563d2e016755
           path: checkouts/UniXNU-sheng
+          submodules: recursive
 
       - name: Checkout author OPD2511 rebased patch sources
         uses: actions/checkout@v4
