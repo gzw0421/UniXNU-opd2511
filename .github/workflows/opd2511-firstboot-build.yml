@@ -52,6 +52,7 @@ jobs:
           LLVM_PREFIX="$(brew --prefix llvm@20)"
           printf '%s\n' "$LLVM_PREFIX/bin" >> "$GITHUB_PATH"
           git -C ws/uefi-opd2511 submodule update --init --depth 1 Mu_Basecore
+          git -C ws/uefi-opd2511/Mu_Basecore submodule update --init --recursive --depth 1
           BASE="$GITHUB_WORKSPACE/ws/uefi-opd2511/Mu_Basecore/BaseTools/Source/C"
           make -C "$BASE" -j"$(sysctl -n hw.ncpu)"
           test -x "$BASE/bin/TianoCompress"
