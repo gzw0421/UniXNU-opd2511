@@ -42,7 +42,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: zhangxucheng018/uefi-opd2511
-          ref: opd2511
+          ref: 85b8a990a15efc904090d615d40ceeb607f965fd
           path: ws/uefi-opd2511
           submodules: recursive
 
@@ -151,6 +151,129 @@ jobs:
           print("Patched board geometry and tree runtime driver links")
           PY
           grep -n 'first_lba\|last_lba\|data_gib' ws/UniXNU-opd2511/board.toml
+
+      - name: Apply OPD2511 12GB RAM, boot configuration, and payload-mount adaptations
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          dev = Path("ws/UniXNU-opd2511")
+          uefi = Path("ws/uefi-opd2511")
+
+          dts = dev / "dts/opd2511.dts"
+          s = dts.read_text()
+          node_re = re.compile(
+              r'\t/\*\n\t \* Inherited 16 GB High-DDR DRAM span.*?\n'
+              r'\tmemory@886000000 \{\n\t\tdevice_type = "memory";\n'
+              r'\t\treg = <0x08 0x86000000 0x03 0x6a600000>;\n\t\};', re.S)
+          node = (
+              '\t/*\n'
+              '\t * OPD2511 12 GB RAM (OP6546L1) high-DDR handoff window. Live clean System RAM:\n'
+              '\t * 0x08C0000000..0x0AFFDBEFFF. Keep this 8 GiB handoff node; owned_memory_size stays 6 GiB.\n'
+              '\t */\n'
+              '\tmemory@8c0000000 {\n'
+              '\t\tdevice_type = "memory";\n'
+              '\t\treg = <0x08 0xc0000000 0x02 0x00000000>;\n'
+              '\t};'
+          )
+          if 'memory@8c0000000' not in s:
+              s, n = node_re.subn(node, s, count=1)
+              assert n == 1, f"OPD2511 12GB memory node replacement matched {n} blocks"
+          s = s.replace('model = "OPPO Pad 5 Pro (OPD2511)";',
+                        'model = "OPPO Pad 5 Pro (OPD2511 / OP6546L1, 12 GB + 256 GB)";', 1)
+          dts.write_text(s)
+
+          mm = uefi / "Platforms/OnePlus/icelandPkg/Library/MemoryMapLib/MemoryMapLib.c"
+          s = mm.read_text()
+          low = '  {"DXE_Heap",           0xB00F0000, 0x131A0000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},\n'
+          if low in s:
+              s = s.replace(low, "", 1)
+          start = s.index("  // High DDR Regions (64-bit")
+          end = s.index("  // Other Memory Regions", start)
+          high = (
+              "  // High DDR Regions (64-bit) for OPD2511 12GB: live clean RAM ends at 0xAFFDBEFFF.\n"
+              "  // UEFI uses a 256 MiB high DDR heap; 64 MiB at the top is reserved for the payload.\n"
+              '  {"DXE_Heap",           0x8C0000000ULL, 0x10000000ULL, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},\n'
+              '  {"High_RAM",           0x8D0000000ULL, 0x220000000ULL, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},\n'
+              '  {"Payload_RAM",        0xAF0000000ULL, 0x04000000ULL, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},\n\n'
+          )
+          s = s[:start] + high + s[end:]
+          assert '0xB00F0000' not in s
+          assert '0x220000000ULL' in s and '0xAF0000000ULL' in s
+          mm.write_text(s)
+
+          bt = dev / "board.toml"
+          b = bt.read_text()
+          b = b.replace('panic_screen = true', 'panic_screen = false', 1)
+          b = b.replace("timeout = 1\nloader =", "timeout = 0\nloader =", 1)
+          b = b.replace('description = "OPPO Pad 5 Pro CN (OPD2511, SM8850P, 16 GB RAM baseline, 3392x2400)"',
+                        'description = "OPPO Pad 5 Pro CN (OPD2511, SM8850P, 12 GB RAM, 256 GB UFS, 3392x2400)"', 1)
+          args = (dev / ".github/opd2511-overlays/opd2511-desktop-args.txt").read_text().split()
+          assert len(args) == 62, len(args)
+          assert len(" ".join(args)) == 979, len(" ".join(args))
+          start = b.index("kernel_args = [")
+          end = b.index("\n]", start) + 2
+          b = b[:start] + "kernel_args = [\n" + "".join(f'  "{a}",\n' for a in args) + "]" + b[end:]
+          assert 'owned_memory_size = "0x180000000"' in b
+          assert "panic_screen = false" in b
+          bt.write_text(b)
+
+          rd = Path("ws/UniXNU/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c")
+          s = rd.read_text()
+          old = (
+              '  Chosen = FdtPathOffset (Fdt, "/chosen");\n'
+              '  if (Chosen < 0) {\n'
+              '    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: no /chosen\\n"));\n'
+              '    return;\n'
+              '  }\n\n'
+              '  StartProp = FdtGetProp (Fdt, Chosen, "linux,initrd-start", &StartLength);\n'
+              '  EndProp   = FdtGetProp (Fdt, Chosen, "linux,initrd-end", &EndLength);\n'
+              '  if ((StartProp == NULL) || (EndProp == NULL) ||\n'
+              '      ((StartLength != 4) && (StartLength != 8)) || ((EndLength != 4) && (EndLength != 8)))\n'
+              '  {\n'
+              '    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: no initrd in /chosen\\n"));\n'
+              '    return;\n'
+              '  }\n\n'
+              '  Start = ReadCells (StartProp, StartLength / 4);\n'
+              '  End   = ReadCells (EndProp, EndLength / 4);\n'
+          )
+          new = (
+              '  // The OPD2511 Android 16 ABL does not consume the boot image ramdisk.\n'
+              '  // Our BootShim copies the embedded UNXNFAT1 package to Payload_RAM instead.\n'
+              '  if (CompareMem ((CONST VOID *)(UINTN)0xAF0000000ULL, "UNXNFAT1", 8) == 0) {\n'
+              '    Start = 0xAF0000000ULL;\n'
+              '    End   = Start + 0x04000000ULL;\n'
+              '    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: embedded payload at 0x%lx (%lu MiB)\\n",\n'
+              '            Start, (End - Start) >> 20));\n'
+              '  } else {\n'
+              '    Chosen = FdtPathOffset (Fdt, "/chosen");\n'
+              '    if (Chosen < 0) {\n'
+              '      DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: no /chosen\\n"));\n'
+              '      return;\n'
+              '    }\n\n'
+              '    StartProp = FdtGetProp (Fdt, Chosen, "linux,initrd-start", &StartLength);\n'
+              '    EndProp   = FdtGetProp (Fdt, Chosen, "linux,initrd-end", &EndLength);\n'
+              '    if ((StartProp == NULL) || (EndProp == NULL) ||\n'
+              '        ((StartLength != 4) && (StartLength != 8)) || ((EndLength != 4) && (EndLength != 8)))\n'
+              '    {\n'
+              '      DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: no initrd in /chosen\\n"));\n'
+              '      return;\n'
+              '    }\n\n'
+              '    Start = ReadCells (StartProp, StartLength / 4);\n'
+              '    End   = ReadCells (EndProp, EndLength / 4);\n'
+              '  }\n'
+          )
+          if old in s:
+              s = s.replace(old, new, 1)
+          elif 'embedded payload at 0x%lx' not in s:
+              raise SystemExit("RamDiskDxe initrd block anchor not found")
+          rd.write_text(s)
+          print("Applied OPD2511 12GB DTS/UEFI memory maps, desktop boot args, and RamDiskDxe fixed-Payload_RAM fallback")
+          PY
+          grep -n 'memory@8c0000000\|owned_memory_size\|panic_screen\|timeout = 0' ws/UniXNU-opd2511/dts/opd2511.dts ws/UniXNU-opd2511/board.toml
+          grep -n 'High_RAM\|DXE_Heap\|Payload_RAM' ws/uefi-opd2511/Platforms/OnePlus/icelandPkg/Library/MemoryMapLib/MemoryMapLib.c
 
       - name: Apply refreshed OPD2511 rebased XNU patches and compatibility overlays
         run: |
@@ -395,6 +518,188 @@ jobs:
             --owner-trust-cache "$GITHUB_WORKSPACE/dl_runtime/owner-trust.bundle" \
             --gpu-addon "$GITHUB_WORKSPACE/dl_runtime/desktop-addon.bin" 2>&1 | tee /tmp/fresh-full.log
 
+      - name: Build TianoCompress for embedded payload encoding
+        run: |
+          set -eux
+          BASE="$GITHUB_WORKSPACE/ws/uefi-opd2511/Mu_Basecore/BaseTools/Source/C"
+          if [ ! -x "$BASE/bin/TianoCompress" ]; then
+            make -C "$BASE" -j"$(sysctl -n hw.ncpu)"
+          fi
+          test -x "$BASE/bin/TianoCompress"
+          ls -l "$BASE/bin/TianoCompress"
+
+      - name: Encode UNXNFAT1 payload and patch BootShim for Payload_RAM
+        working-directory: ws/UniXNU
+        run: |
+          set -euo pipefail
+          export PATH="$GITHUB_WORKSPACE/ws/uefi-opd2511/Mu_Basecore/BaseTools/Source/C/bin:$PATH"
+          export PYTHONPATH="$PWD/scripts"
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib
+          import json
+          from unixnu import ramdisk
+
+          OUT = Path("out/opd2511/macos-27.3-26C5035r/opd2511_macos")
+          payload_dir = OUT / "payload"
+          source = payload_dir / "payload.img"
+          packed = payload_dir / "payload.packed"
+          embedded = payload_dir / "payload.embedded"
+          assert source.is_file(), f"missing payload image: {source}"
+
+          ramdisk.encode(source, packed, Path("../uefi-opd2511"), Path.cwd())
+          raw = packed.read_bytes()
+          pad = (-len(raw)) % 16
+          blob = raw + b"\x00" * pad
+          assert len(blob) % 16 == 0
+          assert len(blob) <= 0x04000000
+          embedded.write_bytes(blob)
+          size = len(blob)
+          size_hex = f"{size:#x}"
+
+          bootshim = Path("../uefi-opd2511/BootShim/BootShim.S")
+          s = bootshim.read_text()
+          old = "_StackSize:\n  .quad FD_SIZE + (_Payload - _Head) /* Complete shim and payload */\n"
+          new = (
+              "_StackSize:\n"
+              f"  .quad FD_SIZE + {size_hex} + (_Payload - _Head) /* Complete shim, firmware and embedded payload */\n"
+          )
+          assert s.count(old) == 1, "BootShim stack anchor mismatch"
+          s = s.replace(old, new, 1)
+          old = "_Entry:\n  /* Record physical address right after FD (_Payload + FD_SIZE) at FD_BASE + FD_SIZE (0xC6C00000) for optional embedded FAT payload */\n"
+          new = (
+              "_Entry:\n"
+              "  /* Copy the embedded UNXNFAT1 payload after the FD to Payload_RAM. */\n"
+              "  ldr   x6, =FD_SIZE\n"
+              "  add   x4, x1, x6\n"
+              "  ldr   x5, =0xAF0000000\n"
+              f"  ldr   x6, ={size_hex}\n"
+              "_CopyPayload:\n"
+              "  ldp   x2, x3, [x4], #16\n"
+              "  stp   x2, x3, [x5], #16\n"
+              "  subs  x6, x6, #16\n"
+              "  b.ne  _CopyPayload\n"
+              "  ldr   x5, =FD_BASE\n\n"
+              "  /* Record physical address right after FD (_Payload + FD_SIZE) at FD_BASE + FD_SIZE (0xC6C00000) for optional embedded FAT payload */\n"
+          )
+          assert s.count(old) == 1, "BootShim entry anchor mismatch"
+          s = s.replace(old, new, 1)
+          old = "  cmp   x8, x7\n  b.lo  _CleanLoop\n  dsb   sy\n"
+          new = (
+              "  cmp   x8, x7\n"
+              "  b.lo  _CleanLoop\n\n"
+              "  /* Clean the copied payload cache lines as well. */\n"
+              "  ldr   x11, =0xAF0000000\n"
+              "  bic   x8, x11, x10\n"
+              f"  ldr   x7, ={size_hex}\n"
+              "  add   x7, x11, x7\n"
+              "_CleanPayload:\n"
+              "  dc    cvac, x8\n"
+              "  add   x8, x8, x9\n"
+              "  cmp   x8, x7\n"
+              "  b.lo  _CleanPayload\n"
+              "  dsb   sy\n"
+          )
+          assert s.count(old) == 1, "BootShim clean anchor mismatch"
+          s = s.replace(old, new, 1)
+          bootshim.write_text(s)
+
+          bootimg = Path("scripts/unixnu/bootimg.py")
+          s = bootimg.read_text()
+          if "import os\n" not in s:
+              s = s.replace("import gzip\n", "import gzip\nimport os\n", 1)
+              assert "import os\n" in s, "bootimg import anchor mismatch"
+          old_check = (
+              "    if requires_header and (shim[56:60] != b'ARM\\x64' or struct.unpack_from('<QQ', shim, 8) != (base, len(shim) + size)):\n"
+              "        raise Error('the ARM64 image header does not describe the shim plus the firmware volume')\n"
+          )
+          new_check = (
+              "    if requires_header:\n"
+              "        embedded = os.environ.get('UNIXNU_EMBED_PAYLOAD')\n"
+              "        embedded_size = Path(embedded).stat().st_size if embedded else 0\n"
+              "        if (shim[56:60] != b'ARM\\x64' or\n"
+              "            struct.unpack_from('<QQ', shim, 8) != (base, len(shim) + size + embedded_size)):\n"
+              "            raise Error('the ARM64 image header does not describe the shim plus the firmware volume')\n"
+          )
+          assert s.count(old_check) == 1, "bootimg ARM64 header check anchor mismatch"
+          s = s.replace(old_check, new_check, 1)
+          anchor = "        combined = shim + firmware\n"
+          inject = (
+              anchor
+              + "        embedded = os.environ.get('UNIXNU_EMBED_PAYLOAD')\n"
+              + "        if embedded:\n"
+              + "            embedded_path = Path(embedded)\n"
+              + "            if not embedded_path.is_file():\n"
+              + "                raise Error(f'embedded payload not found: {embedded_path}')\n"
+              + "            combined += embedded_path.read_bytes()\n"
+              + "            ramdisk = None\n"
+              + "            log(f'bootimg: embedding {embedded_path.stat().st_size} bytes after the firmware volume')\n"
+          )
+          assert s.count(anchor) == 1, "bootimg combined anchor mismatch"
+          s = s.replace(anchor, inject, 1)
+          bootimg.write_text(s)
+
+          report = {
+              "packed_bytes": len(raw),
+              "embed_padding": pad,
+              "embedded_bytes": size,
+              "embedded_sha256": hashlib.sha256(blob).hexdigest(),
+              "packed_sha256": hashlib.sha256(raw).hexdigest(),
+              "payload_ram_address": "0xAF0000000",
+              "payload_ram_size": "0x04000000",
+              "payload_ram_end_address": hex(0xAF0000000 + size),
+          }
+          (payload_dir / "embedded-payload.json").write_text(json.dumps(report, indent=2) + "\n")
+          print(json.dumps(report, indent=2))
+          PY
+          grep -n 'PAYLOAD\|CopyPayload\|CleanPayload\|_StackSize' ../uefi-opd2511/BootShim/BootShim.S | head -n 30
+
+      - name: Build final OPD2511 embedded Android boot image
+        working-directory: ws/UniXNU
+        env:
+          UNIXNU_EMBED_PAYLOAD: ${{ github.workspace }}/ws/UniXNU/out/opd2511/macos-27.3-26C5035r/opd2511_macos/payload/payload.embedded
+        run: |
+          set -o pipefail
+          OUT="out/opd2511/macos-27.3-26C5035r/opd2511_macos"
+          FD="$GITHUB_WORKSPACE/ws/uefi-opd2511/Build/opd2511Pkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd"
+          test -f "$FD"
+          ./unixnu bootimg -D ../UniXNU-opd2511 \
+            --uefi "$GITHUB_WORKSPACE/ws/uefi-opd2511" \
+            --fd "$FD" \
+            --dtb "$PWD/$OUT/device-tree/hardware.dtb" \
+            --ramdisk "$PWD/$OUT/payload/payload.img" \
+            -o "$PWD/$OUT/boot/boot.img" 2>&1 | tee /tmp/opd2511-bootimg.log
+          file "$OUT/boot/boot.img"
+          shasum -a 256 "$OUT/boot/boot.img" "$OUT/payload/payload.img"
+          cat "$OUT/boot/boot.json"
+          python3 - <<'PY'
+          import json, struct, zlib
+          from pathlib import Path
+          out = Path("out/opd2511/macos-27.3-26C5035r/opd2511_macos")
+          report = json.loads((out / "payload/embedded-payload.json").read_text())
+          boot_report = json.loads((out / "boot/boot.json").read_text())
+          data = (out / "boot/boot.img").read_bytes()
+          assert len(data) + 8192 <= 100663296, len(data)
+          version = struct.unpack_from("<I", data, 40)[0]
+          assert version == 4, version
+          kernel_size, ramdisk_size = struct.unpack_from("<II", data, 8)
+          header_size = struct.unpack_from("<I", data, 20)[0]
+          page = 4096
+          start = page * ((header_size + page - 1) // page)
+          kernel = data[start:start + kernel_size]
+          z = zlib.decompressobj(16 + zlib.MAX_WBITS)
+          combined = z.decompress(kernel)
+          tree = z.unused_data
+          assert z.eof and tree[:4] == b"\xd0\x0d\xfe\xed", "kernel gzip/fdt framing invalid"
+          embedded = (out / "payload/payload.embedded").read_bytes()
+          assert ramdisk_size == 0, f"ramdisk_size={ramdisk_size}"
+          assert len(embedded) == report["embedded_bytes"] <= 0x04000000
+          assert combined[-len(embedded):] == embedded, "embedded payload not at end of decompressed kernel"
+          expected = boot_report["shim_bytes"] + 3145728 + len(embedded)
+          assert len(combined) == expected, (len(combined), expected)
+          print(f"EMBEDDED_BOOT_OK image={len(data)} kernel_stream={len(combined)} payload={len(embedded)}")
+          PY
+
       - name: Stage outputs and logs
         if: always()
         run: |
@@ -402,7 +707,8 @@ jobs:
           OUT="ws/UniXNU/out/opd2511/macos-27.3-26C5035r/opd2511_macos"
           mkdir -p dist
           cp /tmp/fresh-full.log dist/fresh-full.log || true
-          for f in boot/boot.img boot/boot.json boot/package.manifest.json kernel/kernel.macho payload/payload.img runtime/data.dbr runtime/inputs.json runtime/owner-trust.bundle runtime/desktop-addon.bin runtime/gpuaddon.bin; do
+          cp /tmp/opd2511-bootimg.log dist/opd2511-bootimg.log || true
+          for f in boot/boot.img boot/boot.json boot/package.manifest.json kernel/kernel.macho payload/payload.img payload/embedded-payload.json payload/payload.json runtime/data.dbr runtime/inputs.json runtime/owner-trust.bundle runtime/desktop-addon.bin runtime/gpuaddon.bin; do
             if [ -f "$OUT/$f" ]; then cp "$OUT/$f" "dist/$(basename "$f")"; fi
           done
           cp -a "$OUT/logs" dist/logs 2>/dev/null || true
