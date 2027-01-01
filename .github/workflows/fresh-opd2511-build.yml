@@ -218,6 +218,15 @@ jobs:
           b = b[:start] + "kernel_args = [\n" + "".join(f'  "{a}",\n' for a in args) + "]" + b[end:]
           assert 'owned_memory_size = "0x180000000"' in b
           assert "panic_screen = false" in b
+          if "[bootimg]" not in b:
+              b = b.replace(
+                  "\n[firmware]\n",
+                  "\n[bootimg]\n"
+                  "# Device tree compiled by the payload step, relative to the build tree.\n"
+                  'dtb = "../device-tree/hardware.dtb"\n\n[firmware]\n',
+                  1,
+              )
+          assert 'dtb = "../device-tree/hardware.dtb"' in b
           bt.write_text(b)
 
           rd = Path("ws/UniXNU/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c")
@@ -860,6 +869,10 @@ jobs:
           for f in boot/boot.img boot/boot.json boot/package.manifest.json kernel/kernel.macho payload/payload.img payload/embedded-payload.json payload/payload.json runtime/data.dbr runtime/inputs.json runtime/owner-trust.bundle runtime/desktop-addon.bin runtime/gpuaddon.bin; do
             if [ -f "$OUT/$f" ]; then cp "$OUT/$f" "dist/$(basename "$f")"; fi
           done
+          if [ -f "$OUT/device-tree/hardware.dtb" ]; then cp "$OUT/device-tree/hardware.dtb" dist/hardware.dtb; fi
+          FD="$GITHUB_WORKSPACE/ws/uefi-opd2511/Build/opd2511Pkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd"
+          if [ -f "$FD" ]; then cp "$FD" dist/SILICIUM_UEFI.fd; fi
+          if [ -f "$OUT/payload/payload.embedded" ]; then cp "$OUT/payload/payload.embedded" dist/payload.embedded; fi
           cp -a "$OUT/logs" dist/logs 2>/dev/null || true
           ls -lh dist || true
           shasum -a 256 dist/* 2>/dev/null || true
