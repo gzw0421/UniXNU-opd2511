@@ -342,6 +342,11 @@ jobs:
           if old_src in s:
               s = s.replace(old_src, "        eth_src, eth_abi_path, soft_gpu_src, compat_src,\n    ]\n", 1)
           assert "soft_gpu_src, compat_src" in s
+          old_probe = " out / 'wifi/IcelandWifiProbe.o',"
+          if old_probe in s:
+              s = s.replace(old_probe, "", 1)
+          assert "IcelandWifiProbe.o" not in s
+          print("Removed stale WifiProbe object; iceland_wifi_probe now lives in IcelandWifiRuntime.o")
           p.write_text(s)
           print("Patched fresh build_touch.py and build-iceland-legacy-display.py for compat inputs")
 
@@ -721,5 +726,18 @@ jobs:
         with:
           name: fresh-opd2511-full-${{ github.run_id }}
           path: dist/
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: Upload build logs as fallback
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: fresh-opd2511-logs-${{ github.run_id }}
+          path: |
+            dist/*.log
+            dist/*.json
+            dist/logs/
           retention-days: 7
           if-no-files-found: warn
