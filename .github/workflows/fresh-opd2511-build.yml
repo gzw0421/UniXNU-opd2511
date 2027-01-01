@@ -149,6 +149,7 @@ jobs:
           cp "$RUNNER_TEMP/bin/glslangValidator" "$RUNNER_TEMP/bin/glslang" "$HOME/.local/bin/"
           chmod 755 "$HOME/.local/bin/glslangValidator" "$HOME/.local/bin/glslang"
           printf '%s\n' "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
           rustup component add rust-src || true
           for t in clang xcodebuild make git cmake dtc mformat mcopy ipsw aea compression_tool llvm-objcopy llvm-nm ld.lld glslangValidator; do
             command -v "$t" >/dev/null || { echo "missing tool: $t"; exit 1; }
