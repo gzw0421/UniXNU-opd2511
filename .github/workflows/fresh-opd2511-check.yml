@@ -1,0 +1,81 @@
+name: Fresh OPD2511 build check
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "check only, or full package build"
+        type: choice
+        required: true
+        default: check
+        options:
+          - check
+          - full
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    runs-on: macos-26-intel
+    timeout-minutes: 240
+    steps:
+      - name: Checkout fresh OPD2511 device repo
+        uses: actions/checkout@v4
+        with:
+          path: device
+
+      - name: Checkout UniXNU main
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          path: UniXNU
+          submodules: recursive
+
+      - name: Checkout OPD2511 UEFI sources
+        uses: actions/checkout@v4
+        with:
+          repository: zhangxucheng018/uefi-opd2511
+          ref: opd2511
+          path: uefi-opd2511
+          submodules: recursive
+
+      - name: Checkout community SM8850 SoC feed
+        uses: actions/checkout@v4
+        with:
+          repository: qqraise/UniXNU-sm8850-common
+          path: UniXNU-sm8850-common
+
+      - name: Install macOS build tools
+        run: |
+          set -eux
+          brew install dtc llvm lld cmake mtools blacktop/tap/ipsw
+          for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool \
+                   mformat mcopy ipsw; do
+            command -v "$t" >/dev/null || { echo "missing tool: $t"; exit 1; }
+          done
+          for t in lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+            [ -f "/opt/homebrew/opt/llvm/bin/$t" ] || [ -f "/usr/local/opt/llvm/bin/$t" ] || \
+            [ -f "/opt/homebrew/opt/lld/bin/$t" ] || [ -f "/usr/local/opt/lld/bin/$t" ] || \
+            { echo "missing tool: $t"; exit 1; }
+          done
+          echo "UniXNU main commit: $(git -C UniXNU rev-parse HEAD)"
+          echo "Device repo commit: $(git -C device rev-parse HEAD)"
+          echo "SoC feed commit: $(git -C UniXNU-sm8850-common rev-parse HEAD)"
+
+      - name: Official package check
+        working-directory: device
+        env:
+          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+        run: |
+          set -o pipefail
+          scripts/package.sh --check --os macos-27.3-26C5035r --uefi ../uefi-opd2511 2>&1 | tee /tmp/fresh-check.log
+
+      - name: Upload check log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fresh-opd2511-check-log
+          path: /tmp/fresh-check.log
+          retention-days: 3
