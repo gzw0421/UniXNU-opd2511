@@ -410,6 +410,25 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
 
+          patch = Path("ws/UniXNU-opd2511/patches/xnu-12377/iceland-board-ufs-pac.patch")
+          s = patch.read_text()
+          old_floor = "+\topd_unixnu_data_min_lba = 0;\n"
+          new_floor = "+\t/* opd_unixnu_data_min_lba is owned by the storage layout and must survive re-verification. */\n"
+          if old_floor in s:
+              assert s.count(old_floor) == 1, s.count(old_floor)
+              s = s.replace(old_floor, new_floor, 1)
+          else:
+              assert "must survive re-verification" in s
+          old_hook = "+void (*arm64_platform_sleep_hook)(boolean_t boot_cpu) = NULL;\n"
+          new_hook = "+/* arm64_platform_sleep_hook is defined by iceland-platform-sleep.patch. */\n"
+          if old_hook in s:
+              assert s.count(old_hook) == 1, s.count(old_hook)
+              s = s.replace(old_hook, new_hook, 1)
+          else:
+              assert "arm64_platform_sleep_hook is defined" in s
+          patch.write_text(s)
+          print("Preserved the persistent Data floor and removed the duplicate platform sleep hook definition")
+
           p = Path("ws/UniXNU-opd2511/package/IcelandSourceStorage.cpp")
           s = p.read_text()
           if "native_ufs_store_readv(const NativeUfsStoreRun" not in s:
