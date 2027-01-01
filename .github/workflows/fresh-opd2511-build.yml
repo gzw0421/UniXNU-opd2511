@@ -404,6 +404,131 @@ jobs:
           test -f "$DEV/package/IcelandOptionalCompat.cpp"
           test -f "$DEV/package/touch/compat/HIDDriverKit/IOHIDDevice.h"
 
+      - name: Add OPD2511 compatibility fallbacks for newer ArmCpu and UFS APIs
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("ws/UniXNU-opd2511/package/IcelandSourceStorage.cpp")
+          s = p.read_text()
+          if "native_ufs_store_readv(const NativeUfsStoreRun" not in s:
+              assert s.rstrip().endswith("}")
+              s = s.rstrip() + r'''
+
+          /*
+           * OPD2511 compatibility with the fresh 2026-12-30 device sources.
+           *
+           * The storage front end calls a newer MQ/IRQ UFS API while the pinned
+           * UniXNU-sheng/ShengUfs core exposes only the verified single-queue UFS path.
+           * Report MQ unsupported so IcelandSourceStorage and NativeRamBlock use
+           * opd_ufs_unixnu_read/write and native_ufs_store_read. The latter is exactly
+           * the path used by the previous working installation.
+           *
+           * ArmCpu's newer PSCI-idle/panel telemetry symbols are likewise optional in
+           * this mixed tree; zero/no-op definitions keep the metrics conservative while
+           * preserving the established idle and display behavior.
+           */
+          struct NativeUfsStoreRun {
+              uint64_t rel;
+              uint32_t blocks;
+              void *dst;
+          };
+
+          extern "C" {
+
+          int opd_ufs_mq_configure(void *ucd_va, uint64_t ucd_pa,
+                                   void * const *slot_vas, const uint64_t *slot_pas,
+                                   uint32_t slots, uint32_t slot_bytes,
+                                   void (*wait_cb)(uint32_t slot, uint32_t hw_bit))
+          {
+              (void)ucd_va;
+              (void)ucd_pa;
+              (void)slot_vas;
+              (void)slot_pas;
+              (void)slots;
+              (void)slot_bytes;
+              (void)wait_cb;
+              return -38;
+          }
+          int opd_ufs_mq_read(uint32_t slot, uint64_t rel_lba, uint32_t sectors, void *dst)
+          {
+              (void)slot;
+              (void)rel_lba;
+              (void)sectors;
+              (void)dst;
+              return -38;
+          }
+          int opd_ufs_mq_write(uint32_t slot, uint64_t rel_lba, uint32_t sectors, const void *src, int fua)
+          {
+              (void)slot;
+              (void)rel_lba;
+              (void)sectors;
+              (void)src;
+              (void)fua;
+              return -38;
+          }
+          int opd_ufs_mq_probe_coherent(const void *ref_sector0)
+          {
+              (void)ref_sector0;
+              return 0;
+          }
+          void opd_ufs_mq_set_coherent(int coherent)
+          {
+              (void)coherent;
+          }
+          int opd_ufs_recover(void)
+          {
+              return -1;
+          }
+          void opd_ufs_irq_set_enabled(int enabled)
+          {
+              (void)enabled;
+          }
+          uint32_t opd_ufs_irq_handle(void)
+          {
+              return 0;
+          }
+          int opd_ufs_slot_busy(uint32_t hw_bit)
+          {
+              (void)hw_bit;
+              return 0;
+          }
+          int opd_ufs_probe_gear(char *out, size_t out_sz)
+          {
+              if (out && out_sz) snprintf(out, out_sz, "UFS single-queue path (MQ disabled)");
+              return -1;
+          }
+          int native_ufs_store_readv(const NativeUfsStoreRun *runs, uint32_t count)
+          {
+              if (!runs || count == 0 || count > 16) return 0;
+              for (uint32_t i = 0; i < count; ++i) {
+                  if (!runs[i].dst || runs[i].blocks == 0) return 0;
+                  if (!native_ufs_store_read(runs[i].rel, runs[i].blocks, runs[i].dst)) return 0;
+              }
+              return 1;
+          }
+
+          volatile uint64_t armcpu_psci_idle_entries[8] = {};
+          volatile uint32_t armcpu_psci_idle_fails[8] = {};
+          volatile uint32_t armcpu_sleep_psci_depth = 0;
+          volatile uint32_t armcpu_sleep_psci_entries = 0;
+          void armcpu_psci_idle_hold(uint32_t bit, bool hold)
+          {
+              (void)bit;
+              (void)hold;
+          }
+          volatile uint32_t native_legacy_panel_off = 0;
+
+          }
+          '''
+              p.write_text(s)
+              print("Added UFS single-queue fallback and ArmCpu telemetry definitions")
+          else:
+              print("UFS/ArmCpu compatibility definitions already present")
+          PY
+          grep -n 'native_ufs_store_readv\|opd_ufs_mq_configure\|armcpu_psci_idle_entries\|native_legacy_panel_off' ws/UniXNU-opd2511/package/IcelandSourceStorage.cpp
+
       - name: Install macOS build tools
         run: |
           set -eux
