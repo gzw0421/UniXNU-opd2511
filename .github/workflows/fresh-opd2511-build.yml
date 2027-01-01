@@ -341,6 +341,14 @@ jobs:
           fi
           ls -l "$COMPAT/TargetConditionals.h"
 
+      - name: Fetch pinned QcomIris Linux reference sources
+        run: |
+          set -euo pipefail
+          IRIS="$GITHUB_WORKSPACE/checkouts/UniXNU-sheng/drivers/QcomIris"
+          python3 "$IRIS/tools/fetch-sources.py"
+          test -f "$IRIS/deps/linux/drivers/media/platform/qcom/iris/iris_vpu_buffer.c"
+          echo "QcomIris pinned Linux sources verified in $IRIS/deps/linux"
+
       - name: Precompile Ath12kWifi objects for arm64e iOS 27.0
         env:
           UNIXNU_XNU_ARCH: arm64e
