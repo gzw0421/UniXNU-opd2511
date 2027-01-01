@@ -245,6 +245,26 @@ jobs:
                   p.write_text(s.replace("-Wno-unused-but-set-global", "-Wno-unused-but-set-variable"))
                   changed.append(str(p.relative_to(dev)))
           print("Normalized GCC-only warning flag in", len(changed), "scripts:", changed)
+
+          p = dev / "package/wifi/IcelandWifiRuntime.cpp"
+          s = p.read_text()
+          proto_anchor = "int iceland_peach_cold_reset_retrain(void);\n"
+          if "int nw_wifi_trigger_recovery(void);" not in s:
+              assert s.count(proto_anchor) == 1
+              s = s.replace(proto_anchor, proto_anchor + "int nw_wifi_trigger_recovery(void); /* provided by package/IcelandOptionalCompat.cpp */\n", 1)
+              p.write_text(s)
+
+          p = dev / "package/IcelandOptionalCompat.cpp"
+          s = p.read_text().rstrip()
+          if "int nw_wifi_trigger_recovery(void)" not in s:
+              assert s.endswith("}")
+              s = s[:-1] + (
+                  "\n/* Newer iceland/opd2511 code calls this optional Ath12kWifi wake-recovery hook;\n"
+                  " * the public Ath12kWifi ABI does not expose it, so it safely reports unsupported. */\n"
+                  "int nw_wifi_trigger_recovery(void) { return -38; }\n}\n"
+              )
+              p.write_text(s)
+          print("Added nw_wifi_trigger_recovery compatibility fallback")
           PY
           H4K=$(git -C "$DEV" hash-object patches/xnu-12377/iceland-4k-39bit-va.patch)
           HWL=$(git -C "$DEV" hash-object patches/xnu-12377/iceland-arm64e-ptmf-workloop.patch)
