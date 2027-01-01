@@ -34,6 +34,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: UniXNU/UniXNU
+          ref: 5bb44887521c316c5a902a720c4595838be56db2
           path: ws/UniXNU
           submodules: recursive
 
@@ -73,6 +74,15 @@ jobs:
           repository: ${{ github.repository }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: dl_seed
+
+      - name: Download fresh runtime outputs built earlier in this session
+        uses: actions/download-artifact@v4
+        with:
+          name: fresh-opd2511-full-53098064282
+          run-id: 53098064282
+          repository: ${{ github.repository }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: dl_runtime
 
       - name: Materialize device firmware inputs
         env:
@@ -277,7 +287,10 @@ jobs:
           NATIVE_METAL_DIR: ${{ github.workspace }}/ws/UniXNU/drivers/NativeMetal
         run: |
           set -o pipefail
-          scripts/package.sh --os macos-27.3-26C5035r --uefi ../uefi-opd2511 --data-ramdisk "$GITHUB_WORKSPACE/dl_seed/data.dbr" 2>&1 | tee /tmp/fresh-full.log
+          scripts/package.sh --os macos-27.3-26C5035r --uefi ../uefi-opd2511 \
+            --data-ramdisk "$GITHUB_WORKSPACE/dl_seed/data.dbr" \
+            --owner-trust-cache "$GITHUB_WORKSPACE/dl_runtime/owner-trust.bundle" \
+            --gpu-addon "$GITHUB_WORKSPACE/dl_runtime/desktop-addon.bin" 2>&1 | tee /tmp/fresh-full.log
 
       - name: Stage outputs and logs
         if: always()
