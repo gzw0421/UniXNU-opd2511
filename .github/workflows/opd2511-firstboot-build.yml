@@ -259,9 +259,9 @@ jobs:
           )
           print("FIRSTBOOT_BOOTIMG_OK", out.stat().st_size)
           PY
-          file firstboot/boot-firstboot.img
-          shasum -a 256 firstboot/boot-firstboot.img firstboot/payload-firstboot.img
-          cat firstboot/boot.json
+          file "$GITHUB_WORKSPACE/firstboot/boot-firstboot.img"
+          shasum -a 256 "$GITHUB_WORKSPACE/firstboot/boot-firstboot.img" "$GITHUB_WORKSPACE/firstboot/payload-firstboot.img"
+          cat "$GITHUB_WORKSPACE/firstboot/boot.json"
           python3 - <<'PY'
           import json, struct, zlib
           import os
