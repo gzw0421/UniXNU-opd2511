@@ -434,14 +434,14 @@ jobs:
           sleep_patch = Path("ws/UniXNU-opd2511/patches/xnu-12377/iceland-platform-sleep.patch")
           s = sleep_patch.read_text()
           old_hook = "+void (*arm64_platform_sleep_hook)(boolean_t boot_cpu) = NULL;\n"
-          new_hook = "+/* arm64_platform_sleep_hook is defined in pexpert/arm/pe_kprintf.c by iceland-board-ufs-pac.patch. */\n"
+          new_hook = "+extern void (*arm64_platform_sleep_hook)(boolean_t boot_cpu);\n"
           if old_hook in s:
               assert s.count(old_hook) == 1, s.count(old_hook)
               s = s.replace(old_hook, new_hook, 1)
           else:
-              assert "arm64_platform_sleep_hook is defined in pexpert/arm/pe_kprintf.c" in s
+              assert "extern void (*arm64_platform_sleep_hook)" in s
           sleep_patch.write_text(s)
-          print("Removed the duplicate platform sleep hook definition from cpu.c; pe_kprintf.c remains the sole definition")
+          print("Changed cpu.c to an extern declaration; pe_kprintf.c remains the sole definition")
 
           overlay = Path("ws/UniXNU-opd2511/.github/opd2511-overlays/stack-alignment.patch")
           target = Path("ws/UniXNU-opd2511/patches/xnu-12377/stack-alignment.patch")
