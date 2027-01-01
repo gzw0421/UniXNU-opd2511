@@ -152,6 +152,19 @@ jobs:
           chmod 755 "$HOME/.local/bin/glslangValidator" "$HOME/.local/bin/glslang"
           printf '%s\n' "$HOME/.local/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.local/bin:$PATH"
+          MM="$RUNNER_TEMP/micromamba-bin"
+          mkdir -p "$MM"
+          curl -Ls https://micro.mamba.pm/api/micromamba/osx-64/latest | tar -xj -C "$MM" bin/micromamba
+          "$MM/bin/micromamba" create -y -p "$RUNNER_TEMP/llvm20-conda" -c conda-forge 'lld=20.1.8'
+          test -x "$RUNNER_TEMP/llvm20-conda/bin/lld-link"
+          mkdir -p "$RUNNER_TEMP/clangbin"
+          ln -sf "$LLVM_PREFIX/bin/clang" "$RUNNER_TEMP/clangbin/clang"
+          ln -sf "$LLVM_PREFIX/bin/llvm-lib" "$RUNNER_TEMP/clangbin/llvm-lib"
+          ln -sf "$LLVM_PREFIX/bin/llvm-rc" "$RUNNER_TEMP/clangbin/llvm-rc"
+          ln -sf "$RUNNER_TEMP/llvm20-conda/bin/lld-link" "$RUNNER_TEMP/clangbin/lld-link"
+          "$LLVM_PREFIX/bin/clang" --version
+          "$RUNNER_TEMP/llvm20-conda/bin/lld-link" --version
+          printf 'CLANG_BIN=%s\n' "$RUNNER_TEMP/clangbin" >> "$GITHUB_ENV"
           rustup component add rust-src || true
           for t in clang xcodebuild make git cmake dtc mformat mcopy ipsw aea compression_tool llvm-objcopy llvm-nm llvm-lib llvm-rc lld-link ld.lld glslangValidator; do
             command -v "$t" >/dev/null || { echo "missing tool: $t"; exit 1; }
