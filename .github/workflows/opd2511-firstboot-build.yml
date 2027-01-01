@@ -1,0 +1,320 @@
+name: OPD2511 firstboot image from verified fresh build
+
+on:
+  workflow_dispatch:
+    inputs:
+      artifact_run_id:
+        description: "Successful fresh OPD2511 build run ID"
+        required: true
+        default: "53137333073"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  firstboot:
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    steps:
+      - name: Checkout fresh device repository
+        uses: actions/checkout@v4
+        with:
+          path: ws/UniXNU-opd2511
+
+      - name: Checkout UniXNU main boot-image tools
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: 5bb44887521c316c5a902a720c4595838be56db2
+          path: ws/UniXNU
+
+      - name: Checkout UEFI boot-image sources
+        uses: actions/checkout@v4
+        with:
+          repository: zhangxucheng018/uefi-opd2511
+          ref: 85b8a990a15efc904090d615d40ceeb607f965fd
+          path: ws/uefi-opd2511
+
+      - name: Download verified fresh build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: fresh-opd2511-full-${{ inputs.artifact_run_id }}
+          run-id: ${{ inputs.artifact_run_id }}
+          repository: ${{ github.repository }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: art
+
+      - name: Install mtools and build TianoCompress
+        run: |
+          set -eux
+          brew install mtools dtc
+          LLVM_PREFIX="$(brew --prefix llvm@20)"
+          printf '%s\n' "$LLVM_PREFIX/bin" >> "$GITHUB_PATH"
+          git -C ws/uefi-opd2511 submodule update --init --depth 1 Mu_Basecore
+          BASE="$GITHUB_WORKSPACE/ws/uefi-opd2511/Mu_Basecore/BaseTools/Source/C"
+          make -C "$BASE" -j"$(sysctl -n hw.ncpu)"
+          test -x "$BASE/bin/TianoCompress"
+          printf '%s\n' "$BASE/bin" >> "$GITHUB_PATH"
+          ls -l "$BASE/bin/TianoCompress"
+          command -v mtype mcopy clang llvm-objcopy llvm-nm TianoCompress
+
+      - name: Prepare firstboot payload configuration
+        run: |
+          set -euo pipefail
+          mkdir -p firstboot
+          cp art/payload.img firstboot/payload-firstboot.img
+          mtype -i firstboot/payload-firstboot.img ::/EFI/UniXNU/unixnu.toml > firstboot/unixnu-normal.toml
+          python3 - <<'PY'
+          from pathlib import Path
+          src = Path("firstboot/unixnu-normal.toml")
+          lines = src.read_text().splitlines()
+          found = 0
+          joined = ""
+          count = 0
+          for i, line in enumerate(lines):
+              if line.startswith('args = "'):
+                  args = line[len('args = "'):-1].split()
+                  assert "data-reset=1" not in args
+                  keep = [a for a in args if not a.startswith("offline-")]
+                  new = ["data-reset=1", "data-fua=1", "opd2513-auto-reboot=600"] + keep
+                  joined = " ".join(new)
+                  count = len(new)
+                  assert len(joined) <= 999, len(joined)
+                  lines[i] = 'args = "' + joined + '"'
+                  found += 1
+          assert found == 1, found
+          Path("firstboot/unixnu-firstboot.toml").write_text("\n".join(lines) + "\n")
+          print(f"firstboot args: {count} entries, {len(joined)} bytes")
+          PY
+          mcopy -o -i firstboot/payload-firstboot.img firstboot/unixnu-firstboot.toml ::/EFI/UniXNU/unixnu.toml
+          mtype -i firstboot/payload-firstboot.img ::/EFI/UniXNU/unixnu.toml > firstboot/unixnu-check.toml
+          grep -q 'data-reset=1' firstboot/unixnu-check.toml
+          grep -q 'data-fua=1' firstboot/unixnu-check.toml
+          grep -q 'opd2513-auto-reboot=600' firstboot/unixnu-check.toml
+          if grep -q 'offline-' firstboot/unixnu-check.toml; then echo "offline flags unexpectedly remain"; exit 1; fi
+
+      - name: Encode firstboot payload and patch boot image tools
+        working-directory: ws/UniXNU
+        env:
+          PYTHONPATH: ${{ github.workspace }}/ws/UniXNU/scripts
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import hashlib
+          import json
+          from unixnu import ramdisk
+
+          g = Path(os.environ["GITHUB_WORKSPACE"])
+          work = g / "firstboot"
+          source = work / "payload-firstboot.img"
+          packed = work / "payload-firstboot.packed"
+          embedded = work / "payload-firstboot.embedded"
+          assert source.is_file(), source
+
+          ramdisk.encode(source, packed, g / "ws/uefi-opd2511", Path.cwd())
+          raw = packed.read_bytes()
+          pad = (-len(raw)) % 16
+          blob = raw + b"\x00" * pad
+          assert len(blob) % 16 == 0
+          assert len(blob) <= 0x04000000
+          embedded.write_bytes(blob)
+          size = len(blob)
+          size_hex = f"{size:#x}"
+
+          bootshim = g / "ws/uefi-opd2511/BootShim/BootShim.S"
+          s = bootshim.read_text()
+          old = "_StackSize:\n  .quad FD_SIZE + (_Payload - _Head) /* Complete shim and payload */\n"
+          new = (
+              "_StackSize:\n"
+              f"  .quad FD_SIZE + {size_hex} + (_Payload - _Head) /* Complete shim, firmware and embedded payload */\n"
+          )
+          assert s.count(old) == 1, "BootShim stack anchor mismatch"
+          s = s.replace(old, new, 1)
+          old = "_Entry:\n  /* Record physical address right after FD (_Payload + FD_SIZE) at FD_BASE + FD_SIZE (0xC6C00000) for optional embedded FAT payload */\n"
+          new = (
+              "_Entry:\n"
+              "  /* Copy the embedded UNXNFAT1 payload after the FD to Payload_RAM. */\n"
+              "  ldr   x6, =FD_SIZE\n"
+              "  add   x4, x1, x6\n"
+              "  ldr   x5, =0xAF0000000\n"
+              f"  ldr   x6, ={size_hex}\n"
+              "_CopyPayload:\n"
+              "  ldp   x2, x3, [x4], #16\n"
+              "  stp   x2, x3, [x5], #16\n"
+              "  subs  x6, x6, #16\n"
+              "  b.ne  _CopyPayload\n"
+              "  ldr   x5, =FD_BASE\n\n"
+              "  /* Record physical address right after FD (_Payload + FD_SIZE) at FD_BASE + FD_SIZE (0xC6C00000) for optional embedded FAT payload */\n"
+          )
+          assert s.count(old) == 1, "BootShim entry anchor mismatch"
+          s = s.replace(old, new, 1)
+          old = "  cmp   x8, x7\n  b.lo  _CleanLoop\n  dsb   sy\n"
+          new = (
+              "  cmp   x8, x7\n"
+              "  b.lo  _CleanLoop\n\n"
+              "  /* Clean the copied payload cache lines as well. */\n"
+              "  ldr   x11, =0xAF0000000\n"
+              "  bic   x8, x11, x10\n"
+              f"  ldr   x7, ={size_hex}\n"
+              "  add   x7, x11, x7\n"
+              "_CleanPayload:\n"
+              "  dc    cvac, x8\n"
+              "  add   x8, x8, x9\n"
+              "  cmp   x8, x7\n"
+              "  b.lo  _CleanPayload\n"
+              "  dsb   sy\n"
+          )
+          assert s.count(old) == 1, "BootShim clean anchor mismatch"
+          s = s.replace(old, new, 1)
+          bootshim.write_text(s)
+
+          bootimg = Path("scripts/unixnu/bootimg.py")
+          s = bootimg.read_text()
+          if "import os\n" not in s:
+              s = s.replace("import gzip\n", "import gzip\nimport os\n", 1)
+              assert "import os\n" in s, "bootimg import anchor mismatch"
+          old_check = (
+              "    if requires_header and (shim[56:60] != b'ARM\\x64' or struct.unpack_from('<QQ', shim, 8) != (base, len(shim) + size)):\n"
+              "        raise Error('the ARM64 image header does not describe the shim plus the firmware volume')\n"
+          )
+          new_check = (
+              "    if requires_header:\n"
+              "        embedded = os.environ.get('UNIXNU_EMBED_PAYLOAD')\n"
+              "        embedded_size = Path(embedded).stat().st_size if embedded else 0\n"
+              "        if (shim[56:60] != b'ARM\\x64' or\n"
+              "            struct.unpack_from('<QQ', shim, 8) != (base, len(shim) + size + embedded_size)):\n"
+              "            raise Error('the ARM64 image header does not describe the shim plus the firmware volume')\n"
+          )
+          assert s.count(old_check) == 1, "bootimg ARM64 header check anchor mismatch"
+          s = s.replace(old_check, new_check, 1)
+          anchor = "        combined = shim + firmware\n"
+          inject = (
+              anchor
+              + "        embedded = os.environ.get('UNIXNU_EMBED_PAYLOAD')\n"
+              + "        if embedded:\n"
+              + "            embedded_path = Path(embedded)\n"
+              + "            if not embedded_path.is_file():\n"
+              + "                raise Error(f'embedded payload not found: {embedded_path}')\n"
+              + "            combined += embedded_path.read_bytes()\n"
+              + "            ramdisk = None\n"
+              + "            log(f'bootimg: embedding {embedded_path.stat().st_size} bytes after the firmware volume')\n"
+          )
+          assert s.count(anchor) == 1, "bootimg combined anchor mismatch"
+          s = s.replace(anchor, inject, 1)
+          bootimg.write_text(s)
+
+          report = {
+              "packed_bytes": len(raw),
+              "embed_padding": pad,
+              "embedded_bytes": size,
+              "embedded_sha256": hashlib.sha256(blob).hexdigest(),
+              "packed_sha256": hashlib.sha256(raw).hexdigest(),
+              "payload_ram_address": "0xAF0000000",
+              "payload_ram_size": "0x04000000",
+              "payload_ram_end_address": hex(0xAF0000000 + size),
+              "firstboot": True,
+          }
+          (work / "embedded-payload.json").write_text(json.dumps(report, indent=2) + "\n")
+          print(json.dumps(report, indent=2))
+          PY
+          grep -n 'PAYLOAD\|CopyPayload\|CleanPayload\|_StackSize' ../uefi-opd2511/BootShim/BootShim.S | head -n 30
+
+      - name: Build firstboot Android boot image
+        working-directory: ws/UniXNU
+        env:
+          UNIXNU_EMBED_PAYLOAD: ${{ github.workspace }}/firstboot/payload-firstboot.embedded
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          g = Path(os.environ["GITHUB_WORKSPACE"])
+          main = (g / "ws/UniXNU").resolve()
+          sys.path.insert(0, str(main / "scripts"))
+          from unixnu import bootimg
+
+          class Ctx:
+              pass
+
+          ctx = Ctx()
+          ctx.board = tomllib.loads((g / "ws/UniXNU-opd2511/board.toml").read_text())
+          ctx.tree = main / "out/firstboot/tree"
+          ctx.work = main / "out/firstboot"
+          ctx.work.mkdir(parents=True, exist_ok=True)
+          out = g / "firstboot/boot-firstboot.img"
+          bootimg.build(
+              ctx,
+              g / "ws/uefi-opd2511",
+              g / "art/SILICIUM_UEFI.fd",
+              g / "art/hardware.dtb",
+              g / "firstboot/payload-firstboot.img",
+              out,
+          )
+          print("FIRSTBOOT_BOOTIMG_OK", out.stat().st_size)
+          PY
+          file firstboot/boot-firstboot.img
+          shasum -a 256 firstboot/boot-firstboot.img firstboot/payload-firstboot.img
+          cat firstboot/boot.json
+          python3 - <<'PY'
+          import json, struct, zlib
+          import os
+          from pathlib import Path
+          g = Path(os.environ["GITHUB_WORKSPACE"])
+          out = g / "firstboot"
+          report = json.loads((out / "embedded-payload.json").read_text())
+          boot_report = json.loads((out / "boot.json").read_text())
+          data = (out / "boot-firstboot.img").read_bytes()
+          assert len(data) + 8192 <= 100663296, len(data)
+          version = struct.unpack_from("<I", data, 40)[0]
+          assert version == 4, version
+          kernel_size, ramdisk_size = struct.unpack_from("<II", data, 8)
+          header_size = struct.unpack_from("<I", data, 20)[0]
+          page = 4096
+          start = page * ((header_size + page - 1) // page)
+          kernel = data[start:start + kernel_size]
+          z = zlib.decompressobj(16 + zlib.MAX_WBITS)
+          combined = z.decompress(kernel)
+          tree = z.unused_data
+          assert z.eof and tree[:4] == b"\xd0\x0d\xfe\xed", "kernel gzip/fdt framing invalid"
+          embedded = (out / "payload-firstboot.embedded").read_bytes()
+          assert ramdisk_size == 0, f"ramdisk_size={ramdisk_size}"
+          assert len(embedded) == report["embedded_bytes"] <= 0x04000000
+          assert combined[-len(embedded):] == embedded, "embedded payload not at end of decompressed kernel"
+          expected = boot_report["shim_bytes"] + 3145728 + len(embedded)
+          assert len(combined) == expected, (len(combined), expected)
+          print(f"FIRSTBOOT_EMBEDDED_BOOT_OK image={len(data)} kernel_stream={len(combined)} payload={len(embedded)}")
+          PY
+
+      - name: Upload firstboot image artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: opd2511-firstboot-${{ github.run_id }}
+          path: |
+            firstboot/boot-firstboot.img
+            firstboot/payload-firstboot.img
+            firstboot/payload-firstboot.embedded
+            firstboot/embedded-payload.json
+            firstboot/boot.json
+            firstboot/unixnu-firstboot.toml
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: Upload firstboot logs as fallback
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: opd2511-firstboot-logs-${{ github.run_id }}
+          path: |
+            firstboot/unixnu-firstboot.toml
+            firstboot/unixnu-normal.toml
+            firstboot/unixnu-check.toml
+          retention-days: 7
+          if-no-files-found: warn
