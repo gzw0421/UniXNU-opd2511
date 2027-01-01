@@ -1,0 +1,195 @@
+name: Fresh OPD2511 full source build
+
+on:
+  workflow_dispatch:
+    inputs:
+      data_gib:
+        description: "APFS Data seed size in GiB (64 fits the 96 GiB unixnu partition)"
+        required: true
+        default: "64"
+      lab_user:
+        description: "Initial macOS local administrator"
+        required: true
+        default: "opd"
+      lab_password:
+        description: "Initial macOS password (change after first login)"
+        required: true
+        default: "opd2511"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    runs-on: macos-26-intel
+    timeout-minutes: 360
+    steps:
+      - name: Checkout fresh OPD2511 device repo
+        uses: actions/checkout@v4
+        with:
+          path: ws/UniXNU-opd2511
+
+      - name: Checkout UniXNU main
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          path: ws/UniXNU
+          submodules: recursive
+
+      - name: Checkout OPD2511 UEFI sources
+        uses: actions/checkout@v4
+        with:
+          repository: zhangxucheng018/uefi-opd2511
+          ref: opd2511
+          path: ws/uefi-opd2511
+          submodules: recursive
+
+      - name: Checkout community SM8850 SoC feed
+        uses: actions/checkout@v4
+        with:
+          repository: qqraise/UniXNU-sm8850-common
+          path: ws/UniXNU-sm8850-common
+
+      - name: Checkout pinned UniXNU-sheng helpers
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU-sheng
+          ref: 6631a6b9ad063570ea3c3b8713d7563d2e016755
+          path: checkouts/UniXNU-sheng
+
+      - name: Materialize device firmware inputs
+        env:
+          FW1: ${{ secrets.OPD2511_GPU_FW_B64_1 }}
+          FW2: ${{ secrets.OPD2511_GPU_FW_B64_2 }}
+          FW3: ${{ secrets.OPD2511_GPU_FW_B64_3 }}
+          FW4: ${{ secrets.OPD2511_GPU_FW_B64_4 }}
+          FW5: ${{ secrets.OPD2511_GPU_FW_B64_5 }}
+          TOUCH1: ${{ secrets.OPD2511_TOUCH_FW_B64_1 }}
+          TOUCH2: ${{ secrets.OPD2511_TOUCH_FW_B64_2 }}
+          TOUCH3: ${{ secrets.OPD2511_TOUCH_FW_B64_3 }}
+          TOUCH4: ${{ secrets.OPD2511_TOUCH_FW_B64_4 }}
+        run: |
+          set -euo pipefail
+          mkdir -p checkouts inputs/gpu-fw inputs/touch-fw
+          ln -sfn "$GITHUB_WORKSPACE/ws/UniXNU" "$GITHUB_WORKSPACE/checkouts/UniXNU"
+          printf '%s' "$FW1$FW2$FW3$FW4$FW5" | base64 --decode > "$RUNNER_TEMP/opd2511-gpu-fw.zip"
+          test "$(shasum -a 256 "$RUNNER_TEMP/opd2511-gpu-fw.zip" | awk '{print $1}')" = "c375d34501ae61da2ab7e6b64b4938a3ec85e113e335fb0de4d8efbbe164091e"
+          unzip -o "$RUNNER_TEMP/opd2511-gpu-fw.zip" -d inputs/gpu-fw >/dev/null
+          printf '%s' "$TOUCH1$TOUCH2$TOUCH3$TOUCH4" | base64 --decode > "$RUNNER_TEMP/opd2511-touch-fw.zip"
+          test "$(shasum -a 256 "$RUNNER_TEMP/opd2511-touch-fw.zip" | awk '{print $1}')" = "3b1a2c25b3edcc383ded9921f6623c8669719ed0a4d7d59f1631147e4129618f"
+          unzip -o "$RUNNER_TEMP/opd2511-touch-fw.zip" -d inputs/touch-fw >/dev/null
+          rm -f "$RUNNER_TEMP/opd2511-gpu-fw.zip" "$RUNNER_TEMP/opd2511-touch-fw.zip"
+          chmod 644 inputs/gpu-fw/* inputs/touch-fw/*
+          shasum -a 256 inputs/gpu-fw/* inputs/touch-fw/*
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path("ws/UniXNU-opd2511/package/build-iceland-adreno840.py")
+          s = p.read_text()
+          pins = {
+              "gen80200_gmu.bin": "259c6a9f3b59333da4d99a966dc313853b571989b35022464ceb38e9aaef4e8c",
+              "gen80200_sqe.fw": "1f1c7bae8050a9910902ec42b3d741ff3a68bc21114dea966a502ade2a9b606d",
+              "gen80200_aqe.fw": "ed7916ca84e663d63fa94b0d40cc8c222e362e6cff860c539a8cca30d3721b68",
+              "gen80200_zap.mbn": "f25749f59c56f6fa98798ce16005e9357d271e5f0abf8df0ea1271cd78b80884",
+          }
+          for fname, digest in pins.items():
+              pattern = re.compile(r"('" + re.escape(fname) + r"', ')[0-9a-f]{64}(')")
+              s, count = pattern.subn(lambda m, d=digest: m.group(1) + d + m.group(2), s)
+              if count != 1:
+                  raise SystemExit(f"expected exactly one hash for {fname}, found {count}")
+          p.write_text(s)
+          print("Patched GPU firmware pins for the actual OPD2511 blobs")
+          bt = Path("ws/UniXNU-opd2511/board.toml")
+          bs = bt.read_text()
+          bs = bs.replace("first_lba = 0", "first_lba = 36687872")
+          bs = bs.replace("last_lba = 0", "last_lba = 61853690")
+          bs = bs.replace("data_gib = 128", "data_gib = 64")
+          bt.write_text(bs)
+          tp = Path("ws/UniXNU/scripts/unixnu/tree.py")
+          ts = tp.read_text()
+          anchor = "    components.sync_outputs(ctx, modules)\n    return tree"
+          extra = (
+              "    for _extra in ('Adreno740', 'NativeMetal'):\n"
+              "        _src = ctx.root / 'drivers' / _extra\n"
+              "        if _src.is_dir() and not (tree / 'drivers' / _extra).exists():\n"
+              "            _link(_src, tree / 'drivers' / _extra)\n"
+              "    components.sync_outputs(ctx, modules)\n"
+              "    return tree"
+          )
+          if "_extra in ('Adreno740', 'NativeMetal')" not in ts:
+              assert anchor in ts
+              tp.write_text(ts.replace(anchor, extra, 1))
+          print("Patched board geometry and tree runtime driver links")
+          PY
+          grep -n 'first_lba\|last_lba\|data_gib' ws/UniXNU-opd2511/board.toml
+
+      - name: Install macOS build tools
+        run: |
+          set -eux
+          LLVM_PREFIX="$(brew --prefix llvm@20)"
+          echo "preinstalled LLVM: $LLVM_PREFIX"
+          if [ ! -e /usr/local/opt/llvm ]; then ln -s "$LLVM_PREFIX" /usr/local/opt/llvm; fi
+          printf '%s\n' "$LLVM_PREFIX/bin" >> "$GITHUB_PATH"
+          export PATH="$LLVM_PREFIX/bin:$PATH"
+          brew install blacktop/tap/ipsw bison mtools dtc unifdef
+          HOST="$(rustc -vV | awk '/^host:/ { print $2 }')"
+          RUST_LLD="$(rustc --print sysroot)/lib/rustlib/$HOST/bin/rust-lld"
+          test -x "$RUST_LLD"
+          mkdir -p "$RUNNER_TEMP/lld-bin"
+          printf '#!/bin/sh\nexec "%s" -flavor gnu "$@"\n' "$RUST_LLD" > "$RUNNER_TEMP/lld-bin/ld.lld"
+          chmod +x "$RUNNER_TEMP/lld-bin/ld.lld"
+          printf '%s\n' "$RUNNER_TEMP/lld-bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/lld-bin:$PATH"
+          GLSLANG_TGZ="$RUNNER_TEMP/glslang-16.7.0-macos-universal-release.tar.gz"
+          curl -fsSL --retry 3 -o "$GLSLANG_TGZ" "https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-macos-universal-release.tar.gz"
+          test "$(shasum -a 256 "$GLSLANG_TGZ" | awk '{print $1}')" = "acda3719606175cb4617ef6b510ddf5048d46b9106c7c4482c377b176cb43972"
+          tar -xzf "$GLSLANG_TGZ" -C "$RUNNER_TEMP"
+          mkdir -p "$HOME/.local/bin"
+          cp "$RUNNER_TEMP/bin/glslangValidator" "$RUNNER_TEMP/bin/glslang" "$HOME/.local/bin/"
+          chmod 755 "$HOME/.local/bin/glslangValidator" "$HOME/.local/bin/glslang"
+          printf '%s\n' "$HOME/.local/bin" >> "$GITHUB_PATH"
+          rustup component add rust-src || true
+          for t in clang xcodebuild make git cmake dtc mformat mcopy ipsw aea compression_tool llvm-objcopy llvm-nm ld.lld glslangValidator; do
+            command -v "$t" >/dev/null || { echo "missing tool: $t"; exit 1; }
+          done
+          echo "UniXNU main commit: $(git -C ws/UniXNU rev-parse HEAD)"
+          echo "Device repo commit: $(git -C ws/UniXNU-opd2511 rev-parse HEAD)"
+          echo "SoC feed commit: $(git -C ws/UniXNU-sm8850-common rev-parse HEAD)"
+          df -h
+
+      - name: Official full release build from fresh sources
+        working-directory: ws/UniXNU-opd2511
+        env:
+          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+          UNIXNU_DATA_GIB: ${{ inputs.data_gib }}
+          UNIXNU_LAB_USER: ${{ inputs.lab_user }}
+          UNIXNU_LAB_PASSWORD: ${{ inputs.lab_password }}
+          ICELAND_GPU_FW_DIR: ${{ github.workspace }}/inputs/gpu-fw
+          NATIVE_METAL_DIR: ${{ github.workspace }}/ws/UniXNU/drivers/NativeMetal
+        run: |
+          set -o pipefail
+          scripts/package.sh --os macos-27.3-26C5035r --uefi ../uefi-opd2511 --init-data 2>&1 | tee /tmp/fresh-full.log
+
+      - name: Stage outputs and logs
+        if: always()
+        run: |
+          set -eux
+          OUT="ws/UniXNU/out/opd2511/macos-27.3-26C5035r/opd2511_macos"
+          mkdir -p dist
+          cp /tmp/fresh-full.log dist/fresh-full.log || true
+          for f in boot/boot.img boot/boot.json boot/package.manifest.json kernel/kernel.macho payload/payload.img runtime/data.dbr runtime/inputs.json; do
+            if [ -f "$OUT/$f" ]; then cp "$OUT/$f" "dist/$(basename "$f")"; fi
+          done
+          cp -a "$OUT/logs" dist/logs 2>/dev/null || true
+          ls -lh dist || true
+          shasum -a 256 dist/* 2>/dev/null || true
+
+      - name: Upload fresh build artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fresh-opd2511-full-${{ github.run_id }}
+          path: dist/
+          retention-days: 7
+          if-no-files-found: warn
