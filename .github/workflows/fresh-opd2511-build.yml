@@ -131,8 +131,11 @@ jobs:
           echo "preinstalled LLVM: $LLVM_PREFIX"
           if [ ! -e /usr/local/opt/llvm ]; then ln -s "$LLVM_PREFIX" /usr/local/opt/llvm; fi
           printf '%s\n' "$LLVM_PREFIX/bin" >> "$GITHUB_PATH"
-          export PATH="$LLVM_PREFIX/bin:$PATH"
-          brew install blacktop/tap/ipsw bison mtools dtc unifdef
+          brew install blacktop/tap/ipsw bison mtools dtc unifdef lld
+          LLD_PREFIX="$(brew --prefix lld)"
+          test -x "$LLD_PREFIX/bin/lld-link"
+          printf '%s\n' "$LLD_PREFIX/bin" >> "$GITHUB_PATH"
+          export PATH="$LLD_PREFIX/bin:$LLVM_PREFIX/bin:$PATH"
           HOST="$(rustc -vV | awk '/^host:/ { print $2 }')"
           RUST_LLD="$(rustc --print sysroot)/lib/rustlib/$HOST/bin/rust-lld"
           test -x "$RUST_LLD"
@@ -151,7 +154,7 @@ jobs:
           printf '%s\n' "$HOME/.local/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.local/bin:$PATH"
           rustup component add rust-src || true
-          for t in clang xcodebuild make git cmake dtc mformat mcopy ipsw aea compression_tool llvm-objcopy llvm-nm ld.lld glslangValidator; do
+          for t in clang xcodebuild make git cmake dtc mformat mcopy ipsw aea compression_tool llvm-objcopy llvm-nm llvm-lib llvm-rc lld-link ld.lld glslangValidator; do
             command -v "$t" >/dev/null || { echo "missing tool: $t"; exit 1; }
           done
           echo "UniXNU main commit: $(git -C ws/UniXNU rev-parse HEAD)"
