@@ -123,7 +123,7 @@ jobs:
           g = Path(os.environ["GITHUB_WORKSPACE"]).resolve()
           main = (g / "ws/UniXNU").resolve()
           sys.path.insert(0, str(main / "scripts"))
-          from unixnu import bootimg, ramdisk
+          from unixnu import ramdisk
 
           work = g / "firstboot"
           uefi = g / "ws/uefi-opd2511"
@@ -162,6 +162,7 @@ jobs:
           assert s.count(anchor) == 1, "bootimg combined anchor mismatch"
           s = s.replace(anchor, inject, 1)
           bootimg_path.write_text(s)
+          from unixnu import bootimg
 
           original_shim = (uefi / "BootShim/BootShim.S").read_text()
 
