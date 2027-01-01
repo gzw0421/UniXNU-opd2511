@@ -169,6 +169,10 @@ jobs:
              "$DEV/patches/xnu-12377/iceland-arm64e-ptmf-workloop.patch"
           cp "$GITHUB_WORKSPACE/m24b-repo/patches/phase6/iceland-board-ufs-pac.patch" \
              "$DEV/patches/xnu-12377/iceland-board-ufs-pac.patch"
+          cp "$GITHUB_WORKSPACE/ws/UniXNU-opd2511/.github/opd2511-overlays/iceland-bootb-switch.patch" \
+             "$DEV/patches/xnu-12377/iceland-bootb-switch.patch"
+          cp "$GITHUB_WORKSPACE/ws/UniXNU-opd2511/.github/opd2511-overlays/iceland-vm16k.patch" \
+             "$DEV/patches/xnu-12377/iceland-vm16k.patch"
           python3 - <<'PY'
           from pathlib import Path
           dev = Path("ws/UniXNU-opd2511")
@@ -218,10 +222,12 @@ jobs:
 
           sp = dev / "patches/xnu-12377/series"
           lines = [line for line in sp.read_text().splitlines()
-                   if line.strip() != "iceland-dynamic-unixnu-gpt.patch"]
+                   if line.strip() not in ("iceland-dynamic-unixnu-gpt.patch",
+                                           "iceland-ccidx-cache-info.patch")]
           sp.write_text("\n".join(lines) + "\n")
           assert "iceland-dynamic-unixnu-gpt.patch" not in sp.read_text()
-          print("Removed redundant dynamic-unixnu-gpt.patch from the device series (already in rebased board-ufs-pac.patch)")
+          assert "iceland-ccidx-cache-info.patch" not in sp.read_text()
+          print("Removed redundant dynamic-unixnu-gpt.patch and ccidx-cache-info.patch from the device series")
           PY
           H4K=$(git -C "$DEV" hash-object patches/xnu-12377/iceland-4k-39bit-va.patch)
           HWL=$(git -C "$DEV" hash-object patches/xnu-12377/iceland-arm64e-ptmf-workloop.patch)
