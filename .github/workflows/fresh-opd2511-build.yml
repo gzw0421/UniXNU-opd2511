@@ -129,9 +129,9 @@ jobs:
           set -eux
           LLVM_PREFIX="$(brew --prefix llvm@20)"
           echo "preinstalled LLVM: $LLVM_PREFIX"
+          brew install blacktop/tap/ipsw bison mtools dtc unifdef lld
           if [ ! -e /usr/local/opt/llvm ]; then ln -s "$LLVM_PREFIX" /usr/local/opt/llvm; fi
           printf '%s\n' "$LLVM_PREFIX/bin" >> "$GITHUB_PATH"
-          brew install blacktop/tap/ipsw bison mtools dtc unifdef lld
           LLD_PREFIX="$(brew --prefix lld)"
           test -x "$LLD_PREFIX/bin/lld-link"
           printf '%s\n' "$LLD_PREFIX/bin" >> "$GITHUB_PATH"
