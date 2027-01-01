@@ -185,7 +185,11 @@ jobs:
                         'model = "OPPO Pad 5 Pro (OPD2511 / OP6546L1, 12 GB + 256 GB)";', 1)
           dts.write_text(s)
 
-          mm = uefi / "Platforms/OnePlus/icelandPkg/Library/MemoryMapLib/MemoryMapLib.c"
+          # The OPD2511 DSC (opd2511Pkg/opd2511.dsc) links the OPPO MemoryMapLib,
+          # not the Platforms/OnePlus/icelandPkg copy.
+          dsc_text = (uefi / "Platforms/OPPO/opd2511Pkg/opd2511.dsc").read_text()
+          assert "MemoryMapLib|opd2511Pkg/Library/MemoryMapLib/MemoryMapLib.inf" in dsc_text
+          mm = uefi / "Platforms/OPPO/opd2511Pkg/Library/MemoryMapLib/MemoryMapLib.c"
           s = mm.read_text()
           low = '  {"DXE_Heap",           0xB00F0000, 0x131A0000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},\n'
           if low in s:
@@ -282,7 +286,7 @@ jobs:
           print("Applied OPD2511 12GB DTS/UEFI memory maps, desktop boot args, and RamDiskDxe fixed-Payload_RAM fallback")
           PY
           grep -n 'memory@8c0000000\|owned_memory_size\|panic_screen\|timeout = 0' ws/UniXNU-opd2511/dts/opd2511.dts ws/UniXNU-opd2511/board.toml
-          grep -n 'High_RAM\|DXE_Heap\|Payload_RAM' ws/uefi-opd2511/Platforms/OnePlus/icelandPkg/Library/MemoryMapLib/MemoryMapLib.c
+          grep -n 'High_RAM\|DXE_Heap\|Payload_RAM' ws/uefi-opd2511/Platforms/OPPO/opd2511Pkg/Library/MemoryMapLib/MemoryMapLib.c
 
       - name: Apply refreshed OPD2511 rebased XNU patches and compatibility overlays
         run: |
