@@ -428,15 +428,32 @@ jobs:
               s = s.replace(old_floor, new_floor, 1)
           else:
               assert "must survive re-verification" in s
+          patch.write_text(s)
+          print("Preserved the persistent Data floor")
+
+          sleep_patch = Path("ws/UniXNU-opd2511/patches/xnu-12377/iceland-platform-sleep.patch")
+          s = sleep_patch.read_text()
           old_hook = "+void (*arm64_platform_sleep_hook)(boolean_t boot_cpu) = NULL;\n"
-          new_hook = "+/* arm64_platform_sleep_hook is defined by iceland-platform-sleep.patch. */\n"
+          new_hook = "+/* arm64_platform_sleep_hook is defined in pexpert/arm/pe_kprintf.c by iceland-board-ufs-pac.patch. */\n"
           if old_hook in s:
               assert s.count(old_hook) == 1, s.count(old_hook)
               s = s.replace(old_hook, new_hook, 1)
           else:
-              assert "arm64_platform_sleep_hook is defined" in s
-          patch.write_text(s)
-          print("Preserved the persistent Data floor and removed the duplicate platform sleep hook definition")
+              assert "arm64_platform_sleep_hook is defined in pexpert/arm/pe_kprintf.c" in s
+          sleep_patch.write_text(s)
+          print("Removed the duplicate platform sleep hook definition from cpu.c; pe_kprintf.c remains the sole definition")
+
+          overlay = Path("ws/UniXNU-opd2511/.github/opd2511-overlays/stack-alignment.patch")
+          target = Path("ws/UniXNU-opd2511/patches/xnu-12377/stack-alignment.patch")
+          if not target.exists():
+              target.write_bytes(overlay.read_bytes())
+          series = Path("ws/UniXNU-opd2511/patches/xnu-12377/series")
+          slines = series.read_text().rstrip("\n").splitlines()
+          if "stack-alignment.patch" not in slines:
+              slines.append("stack-alignment.patch")
+              series.write_text("\n".join(slines) + "\n")
+          assert "stack-alignment.patch" in series.read_text()
+          print("Installed stack-alignment.patch as the final XNU series entry")
 
           p = Path("ws/UniXNU-opd2511/package/IcelandSourceStorage.cpp")
           s = p.read_text()
